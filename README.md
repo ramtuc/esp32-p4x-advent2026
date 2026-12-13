@@ -5,7 +5,7 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 - Qiita 記事（公開予定）: ESP-IDF v6.0.3 で開発環境を作る（ESP32-S3 と ESP32-P4X のマルチターゲット）
 - Qiita 記事（公開予定）: ESP32-P4X の Hello World と基本入出力（HP/LP GPIO・I2C・SPI・UART）
 - Qiita 記事（公開予定）: 【ESP32-S3】Deep Sleep と ULP RISC-V：タイマ・ボタン・加速度センサ LIS3DH の割り込みで起こす
-- Qiita 記事（公開予定）: TWAI/CAN で ESP32-S3・ESP32-P4・Arduino UNO Q を 1 本のバスにつなぐ（3 ノードのバス調停をオシロで見る）
+- Qiita 記事（公開予定）: 【ESP32-S3／P4】TWAI/CAN で ESP32-S3・ESP32-P4・UNO Q を 1 本のバスに：バス調停をオシロで見る
 - Qiita 記事（公開予定）: 【ESP32-S3 vs ESP32-P4】ESP-DSP で FFT の速さを測る：最適化版とベクトル命令の効き目、公表値とのずれの調査まで
 
 ## 動作を確認した環境
