@@ -5,7 +5,7 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 - Qiita 記事（公開予定）: ESP-IDF v6.0.3 で開発環境を作る（ESP32-S3 と ESP32-P4X のマルチターゲット）
 - Qiita 記事（公開予定）: ESP32-P4X の Hello World と基本入出力（HP/LP GPIO・I2C・SPI・UART）
 - Qiita 記事（公開予定）: 【ESP32-S3】Deep Sleep と ULP RISC-V：タイマ・ボタン・加速度センサ LIS3DH の割り込みで起こす
-- Qiita 記事（公開予定）: 産業用バス TWAI/CAN（4 ノードのマルチドロップとバス調停）
+- Qiita 記事（公開予定）: TWAI/CAN で ESP32-S3・ESP32-P4・Arduino UNO Q を 1 本のバスにつなぐ（3 ノードのバス調停をオシロで見る）
 - Qiita 記事（公開予定）: 【ESP32-S3 vs ESP32-P4】ESP-DSP で FFT の速さを測る：最適化版とベクトル命令の効き目、公表値とのずれの調査まで
 
 ## 動作を確認した環境
@@ -33,7 +33,8 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 | `ulp-deep-sleep/sleep_wakeup` | ESP32-S3: Deep Sleep からタイマ（10 秒）と GPIO0（FLASH スイッチ、EXT1）で起こし、起きた理由と眠っていた時間を出す | Deep Sleep と ULP RISC-V |
 | `ulp-deep-sleep/ulp_button_count` | ESP32-S3: ULP RISC-V が 20ms ごとに GPIO0 を見て、3 回押されたらメインの CPU を起こす | 同上 |
 | `ulp-deep-sleep/lis3dh_wakeup` | ESP32-S3: LIS3DH（I2C）に動きの検知を INT1 に出す設定を入れ、INT1（EXT1）・GPIO0（EXT0）・タイマで Deep Sleep から起こす | 同上 |
-| `twai-can/can_node` | ESP32-S3 と ESP32-P4: esp_twai（v6.0）で CAN の 1 マスタ＋スレーブ。受け入れフィルタ、バスオフからの復帰。トランシーバなしのセルフテストも（ボードは `sdkconfig.esp32s3`・`sdkconfig.esp32p4`・`sdkconfig.esp32p4_rev1`、役割は `sdkconfig.master`・`sdkconfig.slave1`〜`3`。下の「can_node のビルド」） | 産業用バス TWAI/CAN |
+| `twai-can/can_node` | ESP32-S3 と ESP32-P4: esp_twai（v6.0）で CAN の 1 マスタ＋スレーブ（250 kbit/s）。受け入れフィルタ、問い合わせ（0x100）に続けて 0x101 を 3 つ送って返事をそろえる（バス調停）、バスオフからの復帰。トランシーバなしのセルフテストも（ボードは `sdkconfig.esp32s3`・`sdkconfig.esp32p4`、役割は `sdkconfig.master`・`sdkconfig.slave1`・`sdkconfig.slave2`。下の「can_node のビルド」） | TWAI/CAN |
+| `twai-can/unoq_can_slave` | Arduino UNO Q（Arduino App Lab の App）: マイコン（STM32U585）の FDCAN1 を、コアに入っている CAN ライブラリで `can_node` のスレーブ 1（返事の ID 0x201）にする。D4 が TX、D5 が RX。状態は Bridge で Python に渡して表示（arduino:zephyr 1.1.0、Arduino_RouterBridge 0.4.4） | 同上 |
 | `fft-s3-vs-p4/fft_bench` | ESP-DSP（1.8.2）の FFT（fc32 基数 2・4、sc16 基数 2、C の版と最適化版）のサイクル数を、合成の sin 波で 1024／4096 点。S3 と P4 のプリセット | ESP-DSP で FFT の速さを測る |
 | `fft-s3-vs-p4/fft2r_check` | dsps_fft2r_fc32（1024 点）のサイクル数を、条件（割り込み・計る順・データと表の置き場所・クロック・入力の値）を 1 つずつ変えて計る。公表値とのずれを調べる | ESP-DSP で FFT の速さを測る |
 | `fft-s3-vs-p4/spectrum_demo` | ボードの上で作った疑似信号（48kHz、440・1000・3300Hz と 5000・5040Hz の組、小さな雑音）を、窓 → FFT（fc32 基数 4・sc16）→ 並べ替え → dB まで計算し、スペクトル・ピーク・雑音の床・段ごとの時間を出す。S3 と P4 のプリセット | ESP-DSP で FFT の速さを測る |
@@ -62,11 +63,16 @@ cd twai-can/can_node
 idf.py -B build_s3_master -D SDKCONFIG=build_s3_master/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.esp32s3;sdkconfig.master" build
 # ESP32-P4（チップ revision v3.x、P4X-Function-EV-Board など）をスレーブ 2 に
 idf.py -B build_p4_slave2 -D SDKCONFIG=build_p4_slave2/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.esp32p4;sdkconfig.slave2" build
-# ESP32-P4（チップ revision v1.x）をスレーブ 3 に
-idf.py -B build_p4rev1_slave3 -D SDKCONFIG=build_p4rev1_slave3/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.esp32p4_rev1;sdkconfig.slave3" build
+# ESPr Developer S3 Type-C でセルフテスト（役割のファイルを付けないと、既定のセルフテストになる）
+idf.py -B build_s3_selftest -D SDKCONFIG=build_s3_selftest/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.esp32s3" build
 ```
 
-TX・RX は既定で GPIO4・GPIO5（menuconfig の `CAN node`）。
+記事の 3 ノードは、マスタが ESPr Developer S3 Type-C、スレーブ 1 が Arduino UNO Q（`twai-can/unoq_can_slave`）、スレーブ 2 が ESP32-P4X-Function-EV-Board です。
+
+- TX・RX は既定で GPIO4・GPIO5、速さは 250 kbit/s（menuconfig の `CAN node`）
+- マスタは既定で、問い合わせに続けて 0x101 を 3 つ送り、スレーブ 2 に 1150µs 待たせます。GPIO0（FLASH スイッチ）はログに印を付けるボタン、GPIO6 はオシロスコープのトリガ用の合図です
+- スレーブの番号は 1・2 までです。`sdkconfig.slave3`（スレーブ 3）は、今のソースのままでは使えません
+- `sdkconfig.slave3`、`sdkconfig.esp32p4_rev1`（チップ revision v1.x の ESP32-P4 用）、`twai-can/uno_r4_wifi_slave`（Arduino UNO R4 WiFi 用のスケッチ。コンパイルだけ確かめた物で、実機では動かしていません）は、記事では使っていません
 
 ## ライセンス
 

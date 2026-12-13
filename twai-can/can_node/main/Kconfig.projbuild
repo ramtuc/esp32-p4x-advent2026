@@ -12,8 +12,8 @@ menu "CAN node"
     endchoice
 
     config CAN_NODE_ID
-        int "Slave node id (1-15)"
-        range 1 15
+        int "Slave id (1-2). The reply ID is 0x200 + id"
+        range 1 2
         default 1
         depends on CAN_NODE_ROLE_SLAVE
 
@@ -27,6 +27,39 @@ menu "CAN node"
 
     config CAN_BITRATE
         int "Bitrate (bit/s)"
-        default 500000
+        default 250000
+
+    config CAN_POLL_PERIOD_MS
+        int "Master: poll period (ms)"
+        default 100
+        depends on CAN_NODE_ROLE_MASTER
+
+    config CAN_HOLD_FRAMES
+        int "Master: number of frames 0x101 sent right after the poll (keeps the bus busy so that all slaves start together, 0 = none)"
+        range 0 4
+        default 3
+        depends on CAN_NODE_ROLE_MASTER
+
+    config CAN_REPLY_DELAY1_US
+        int "Master: time slave 1 waits before it requests its reply (us, sent in the poll)"
+        range 0 2550
+        default 0
+        depends on CAN_NODE_ROLE_MASTER
+
+    config CAN_REPLY_DELAY2_US
+        int "Master: time slave 2 waits before it requests its reply (us, sent in the poll)"
+        range 0 2550
+        default 1150
+        depends on CAN_NODE_ROLE_MASTER
+
+    config CAN_MARK_GPIO
+        int "Master: GPIO of the mark button (active low, -1 = not used)"
+        default 0
+        depends on CAN_NODE_ROLE_MASTER
+
+    config CAN_SCOPE_GPIO
+        int "Master: GPIO for the oscilloscope trigger (goes high when frame 0x101 is done, -1 = not used)"
+        default 6
+        depends on CAN_NODE_ROLE_MASTER
 
 endmenu

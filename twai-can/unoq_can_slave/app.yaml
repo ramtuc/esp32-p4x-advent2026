@@ -1,0 +1,7 @@
+name: can-slave
+icon: 🚌
+description: CAN のスレーブ 1。問い合わせ 0x100 に 0x201 で返事をする
+
+ports: []
+
+bricks: []
