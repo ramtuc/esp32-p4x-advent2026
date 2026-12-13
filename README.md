@@ -7,6 +7,7 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 - Qiita 記事（公開予定）: 【ESP32-S3】Deep Sleep と ULP RISC-V：タイマ・ボタン・加速度センサ LIS3DH の割り込みで起こす
 - Qiita 記事（公開予定）: 【ESP32-S3／P4】TWAI/CAN で ESP32-S3・ESP32-P4・UNO Q を 1 本のバスに：バス調停をオシロで見る
 - Qiita 記事（公開予定）: 【ESP32-S3 vs ESP32-P4】ESP-DSP で FFT の速さを測る：最適化版とベクトル命令の効き目、公表値とのずれの調査まで
+- Qiita 記事（公開予定、Elixir のカレンダー）: ESP32（リアルタイム制御）× ラズパイ（Elixir）：高速SPI通信で繋ぐ堅牢な協調エッジシステム
 
 ## 動作を確認した環境
 
@@ -35,6 +36,8 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 | `ulp-deep-sleep/lis3dh_wakeup` | ESP32-S3: LIS3DH（I2C）に動きの検知を INT1 に出す設定を入れ、INT1（EXT1）・GPIO0（EXT0）・タイマで Deep Sleep から起こす | 同上 |
 | `twai-can/can_node` | ESP32-S3 と ESP32-P4: esp_twai（v6.0）で CAN の 1 マスタ＋スレーブ（250 kbit/s）。受け入れフィルタ、問い合わせ（0x100）に続けて 0x101 を 3 つ送って返事をそろえる（バス調停）、バスオフからの復帰。トランシーバなしのセルフテストも（ボードは `sdkconfig.esp32s3`・`sdkconfig.esp32p4`、役割は `sdkconfig.master`・`sdkconfig.slave1`・`sdkconfig.slave2`。下の「can_node のビルド」） | TWAI/CAN |
 | `twai-can/unoq_can_slave` | Arduino UNO Q（Arduino App Lab の App）: マイコン（STM32U585）の FDCAN1 を、コアに入っている CAN ライブラリで `can_node` のスレーブ 1（返事の ID 0x201）にする。D4 が TX、D5 が RX。状態は Bridge で Python に渡して表示（arduino:zephyr 1.1.0、Arduino_RouterBridge 0.4.4） | 同上 |
+| `elixir-spi/esp32_spi_slave` | ESP32-S3: `spi_slave`（DMA）とハンドシェイクの線で、SPI のマスタ（Raspberry Pi 5 の上の Elixir）とフレームをやり取りする（コア 1）。コア 0 では、GPTimer で 1 kHz の制御のループ（模擬のプラントを PI 制御）を回し、周期のずれを自分で数える。フレームが 300 ms 届かなければ、操作量を 0 にする（詳しくは `elixir-spi/README.md`） | ESP32 × ラズパイ（Elixir）の SPI |
+| `elixir-spi/spi_link` | Raspberry Pi 5（Raspberry Pi OS）: Elixir 1.18 の mix プロジェクト。Circuits.SPI と Circuits.GPIO で SPI のマスタになり、フレームをバイナリのパターンマッチで読む。スーパーバイザ（`rest_for_one`）の下で、設定を渡し、状態を集め、設定が違っていれば送り直す | 同上 |
 | `fft-s3-vs-p4/fft_bench` | ESP-DSP（1.8.2）の FFT（fc32 基数 2・4、sc16 基数 2、C の版と最適化版）のサイクル数を、合成の sin 波で 1024／4096 点。S3 と P4 のプリセット | ESP-DSP で FFT の速さを測る |
 | `fft-s3-vs-p4/fft2r_check` | dsps_fft2r_fc32（1024 点）のサイクル数を、条件（割り込み・計る順・データと表の置き場所・クロック・入力の値）を 1 つずつ変えて計る。公表値とのずれを調べる | ESP-DSP で FFT の速さを測る |
 | `fft-s3-vs-p4/spectrum_demo` | ボードの上で作った疑似信号（48kHz、440・1000・3300Hz と 5000・5040Hz の組、小さな雑音）を、窓 → FFT（fc32 基数 4・sc16）→ 並べ替え → dB まで計算し、スペクトル・ピーク・雑音の床・段ごとの時間を出す。S3 と P4 のプリセット | ESP-DSP で FFT の速さを測る |

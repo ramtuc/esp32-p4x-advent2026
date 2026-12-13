@@ -1,0 +1,52 @@
+menu "SPI slave link"
+
+    config LINK_PIN_CS
+        int "CS (GPIO)"
+        default 10
+        help
+            SPI2 の IO_MUX のピン（ESP32-S3 は GPIO10）。
+
+    config LINK_PIN_MOSI
+        int "MOSI (GPIO)"
+        default 11
+        help
+            SPI2 の IO_MUX のピン（ESP32-S3 は GPIO11）。
+
+    config LINK_PIN_SCLK
+        int "SCLK (GPIO)"
+        default 12
+        help
+            SPI2 の IO_MUX のピン（ESP32-S3 は GPIO12）。
+
+    config LINK_PIN_MISO
+        int "MISO (GPIO)"
+        default 13
+        help
+            SPI2 の IO_MUX のピン（ESP32-S3 は GPIO13）。
+
+    config LINK_PIN_HANDSHAKE
+        int "Handshake (GPIO)"
+        default 14
+        help
+            次の転送の用意ができたら High にする出力。マスタはこれを見てから転送を始める。
+
+    config LINK_STATS_PERIOD_MS
+        int "Stats print period (ms)"
+        default 2000
+        help
+            カウンタをコンソールに出す間隔。転送が 1 回も無かった間は出さない。
+
+    config CTL_PIN_TICK
+        int "Control loop tick output (GPIO, -1 = none)"
+        default 4
+        help
+            1 kHz の制御のループが、回るたびに反転させる出力（オシロで見ると 500 Hz の方形波）。
+            使わないときは -1。
+
+    config CTL_STATS_PERIOD_MS
+        int "Control loop stats print period (ms)"
+        default 10000
+        help
+            制御の状態と、周期のずれの集計をコンソールに出す間隔。
+
+endmenu

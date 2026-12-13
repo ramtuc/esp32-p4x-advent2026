@@ -1,0 +1,5 @@
+%{
+  "circuits_gpio": {:hex, :circuits_gpio, "2.3.1", "5e0bdd773ed0de432859f55e074858d2301bc7e5e001f91bb34f8c812d848566", [:make, :mix], [{:elixir_make, "~> 0.6", [hex: :elixir_make, repo: "hexpm", optional: false]}], "hexpm", "22af71092b9c81e6156f77354b3a860a530dc08c48806fb249cb87d82acf7dd6"},
+  "circuits_spi": {:hex, :circuits_spi, "2.2.0", "830a56d1ad650d0612184d06b6065d1c0a48905f2961f3b0ae32eec83ac8dd44", [:make, :mix], [{:elixir_make, "~> 0.6", [hex: :elixir_make, repo: "hexpm", optional: false]}], "hexpm", "e577974c7d5503ea3d78f6f86d57bf9d0fb4df6304dbe55ca4b0cf76e93e429f"},
+  "elixir_make": {:hex, :elixir_make, "0.10.1", "f5a44ab6b48421de1c4fd33c147e22cd2f82fd86e8a9a4d24809d466cad63c5e", [:mix], [], "hexpm", "ce1eaa234bc87f0279718e793fd6f8ad35b4e8ee8d412329e3879eee8d40adba"},
+}
