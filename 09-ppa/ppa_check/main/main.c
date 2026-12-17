@@ -4,9 +4,9 @@
  * A. NON_BLOCKING: ppa_do_scale_rotate_mirror() が戻るまでの時間、終わるまでの時間、
  *    その間に CPU が回せた計算の回数（PPA が動いていないときと比べる）
  * B. 結果の違いの原因: CPU 版に「TRM 40.5.1.1 の式（切り捨て）」の YUV -> RGB と
- *    「画素の中心を基準に位置を取り、混ぜた結果を切り捨てる」拡大縮小と、それを 8 ビットに広げて混ぜて四捨五入する形を足し、
- *    PPA と全画素で比べる。
- *    ppa_bench と同じ画像と、乱数の画像の 2 つで比べる
+ *    「画素の中心を基準に位置を取り、混ぜた結果を切り捨てる」拡大縮小と、それを 8 ビットに広げて混ぜて四捨五入する形、
+ *    さらに 4 つの積の下位 4 ビットを切り捨ててから足す形を足し、PPA と全画素で比べる。
+ *    ppa_bench と同じ画像と、乱数の画像の 2 つで比べる。拡大縮小は、乱数の画像でほかの倍率（1/16 刻み）も比べる
  * C. PPA の出力を 16 進の行で PC に送る（PC 側で PNG にする）
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -196,7 +196,9 @@ static void cpu_scale_center(const uint16_t *src, int sw, int sh, uint16_t *dst,
 
 // 上と同じ位置の取り方で、色を 8 ビットに広げて（下位は 0 で埋める）混ぜ、四捨五入してから RGB565 に戻す
 // （TRM 40.4 の「SRM は入力を ARGB8888 に変えてから処理する」に合わせた形。乱数の画像の結果から見つけた）
-static void cpu_scale_center8(const uint16_t *src, int sw, int sh, uint16_t *dst, int dw, int dh)
+// drop: 4 つの積（色 × 重み）それぞれの、足す前に切り捨てる下位のビット数。0 なら切り捨てない。
+//       4 にすると、試したすべての倍率（1/16〜16 倍の 54 種類）で PPA と全画素が一致した
+static void cpu_scale_center8(const uint16_t *src, int sw, int sh, uint16_t *dst, int dw, int dh, int drop)
 {
     center_axis(sw, dw, s_x0, s_x1, s_wx);
     center_axis(sh, dh, s_y0, s_y1, s_wy);
@@ -213,7 +215,9 @@ static void cpu_scale_center8(const uint16_t *src, int sw, int sh, uint16_t *dst
             for (int c = 0; c < 3; c++) {
                 uint32_t a = ((p00 >> shift[c]) & mask[c]) << up[c], b = ((p01 >> shift[c]) & mask[c]) << up[c];
                 uint32_t cc = ((p10 >> shift[c]) & mask[c]) << up[c], d = ((p11 >> shift[c]) & mask[c]) << up[c];
-                uint32_t v8 = (a * (256 - wx) * (256 - wy) + b * wx * (256 - wy) + cc * (256 - wx) * wy + d * wx * wy + 32768) >> 16;
+                uint32_t sum = ((a * (256 - wx) * (256 - wy)) >> drop) + ((b * wx * (256 - wy)) >> drop)
+                               + ((cc * (256 - wx) * wy) >> drop) + ((d * wx * wy) >> drop);
+                uint32_t v8 = (sum + (32768 >> drop)) >> (16 - drop);
                 out |= (v8 >> up[c]) << shift[c];
             }
             dst[y * dw + x] = (uint16_t)out;
@@ -294,11 +298,39 @@ static void check(const char *name, const uint16_t *ppa, const uint16_t *cpu, in
     vTaskDelay(1);
 }
 
+// 乱数の画像で、倍率 k/16 ごとに PPA と CPU 版（積を切り捨てない／下位 4 ビットを切り捨てる）を比べる。
+// 入力の幅と高さは、出力がちょうど整数になるよう 16 の倍数にする
+static void sweep_scales(const uint16_t *rnd, uint16_t *ppa, uint16_t *cpu)
+{
+    static const int extra[] = {56, 64, 88, 100, 128, 256};  // 3 倍より上は、いくつかだけ
+    const int n_extra = sizeof(extra) / sizeof(extra[0]);
+    int scales = 0, total = 0, total0 = 0, total4 = 0;
+    for (int i = 1; i <= 48 + n_extra; i++) {
+        int k = i <= 48 ? i : extra[i - 49];
+        int iw = k <= 16 ? W : 16 * (W / k), ih = k <= 16 ? 16 * (H / 16) : 16 * (H / k);
+        int ow = iw / 16 * k, oh = ih / 16 * k;
+        ppa_srm_blocking(rnd, iw, ih, PPA_SRM_COLOR_MODE_RGB565, ppa, ow, oh, PPA_SRM_ROTATION_ANGLE_0, k / 16.0f);
+        cpu_scale_center8(rnd, iw, ih, cpu, ow, oh, 0);
+        int d0 = diff565(ppa, cpu, ow * oh, 0);
+        vTaskDelay(1);
+        cpu_scale_center8(rnd, iw, ih, cpu, ow, oh, 4);
+        int d4 = diff565(ppa, cpu, ow * oh, 0);
+        printf("sweep x%-7.4f %4dx%-3d -> %4dx%-3d  drop0:%-6d drop4:%-6d / %d\n", k / 16.0, iw, ih, ow, oh, d0, d4, ow * oh);
+        vTaskDelay(1);
+        scales++;
+        total += ow * oh;
+        total0 += d0;
+        total4 += d4;
+    }
+    printf("sweep total %d scales  drop0:%d drop4:%d / %d\n", scales, total0, total4, total);
+}
+
 /* ---------- A. NON_BLOCKING ---------- */
 
 static volatile bool s_done;
 static volatile int64_t s_t_done;
 
+// 終わったときに呼ばれる。割り込みの中で呼ばれるので、短く書く
 static bool IRAM_ATTR on_done(ppa_client_handle_t client, ppa_event_data_t *event_data, void *user_data)
 {
     s_t_done = esp_timer_get_time();
@@ -500,14 +532,18 @@ static void run(void *arg)
     check("bench half  origin+round (bench)", ppa_half, tmp, hn);
     cpu_scale_center(src565, W, H, tmp, W / 2, H / 2);
     check("bench half  center+floor", ppa_half, tmp, hn);
-    cpu_scale_center8(src565, W, H, tmp, W / 2, H / 2);
+    cpu_scale_center8(src565, W, H, tmp, W / 2, H / 2, 0);
     check("bench half  center+8bit+round", ppa_half, tmp, hn);
+    cpu_scale_center8(src565, W, H, tmp, W / 2, H / 2, 4);
+    check("bench half  center+8bit+drop4", ppa_half, tmp, hn);
     cpu_scale_origin(half, W / 2, H / 2, cpu_x2, W, H);
     check("bench x2    origin+round (bench)", ppa_x2, cpu_x2, n);
     cpu_scale_center(half, W / 2, H / 2, tmp, W, H);
     check("bench x2    center+floor", ppa_x2, tmp, n);
-    cpu_scale_center8(half, W / 2, H / 2, tmp, W, H);
+    cpu_scale_center8(half, W / 2, H / 2, tmp, W, H, 0);
     check("bench x2    center+8bit+round", ppa_x2, tmp, n);
+    cpu_scale_center8(half, W / 2, H / 2, tmp, W, H, 4);
+    check("bench x2    center+8bit+drop4", ppa_x2, tmp, n);
     cpu_uyvy_approx(uyvy, cpu_yuv, n);
     check("bench yuv   approx+round (bench)", ppa_yuv, cpu_yuv, n);
     cpu_uyvy_trm(uyvy, tmp, n);
@@ -523,27 +559,34 @@ static void run(void *arg)
     check("random half origin+round", o, tmp, hn);
     cpu_scale_center(rnd565, W, H, tmp, W / 2, H / 2);
     check("random half center+floor", o, tmp, hn);
-    cpu_scale_center8(rnd565, W, H, tmp, W / 2, H / 2);
+    cpu_scale_center8(rnd565, W, H, tmp, W / 2, H / 2, 0);
     check("random half center+8bit+round", o, tmp, hn);
+    cpu_scale_center8(rnd565, W, H, tmp, W / 2, H / 2, 4);
+    check("random half center+8bit+drop4", o, tmp, hn);
     ppa_srm_blocking(rndhalf, W / 2, H / 2, PPA_SRM_COLOR_MODE_RGB565, o_x2, W, H, PPA_SRM_ROTATION_ANGLE_0, 2.0f);
     cpu_scale_origin(rndhalf, W / 2, H / 2, tmp, W, H);
     check("random x2   origin+round", o_x2, tmp, n);
     cpu_scale_center(rndhalf, W / 2, H / 2, tmp, W, H);
     check("random x2   center+floor", o_x2, tmp, n);
-    cpu_scale_center8(rndhalf, W / 2, H / 2, tmp, W, H);
+    cpu_scale_center8(rndhalf, W / 2, H / 2, tmp, W, H, 0);
     check("random x2   center+8bit+round", o_x2, tmp, n);
+    cpu_scale_center8(rndhalf, W / 2, H / 2, tmp, W, H, 4);
+    check("random x2   center+8bit+drop4", o_x2, tmp, n);
     ppa_srm_blocking(rnd565, W, H, PPA_SRM_COLOR_MODE_RGB565, o_075, 768, 450, PPA_SRM_ROTATION_ANGLE_0, 0.75f);
     cpu_scale_origin(rnd565, W, H, tmp, 768, 450);
     check("random x0.75 origin+round", o_075, tmp, 768 * 450);
     cpu_scale_center(rnd565, W, H, tmp, 768, 450);
     check("random x0.75 center+floor", o_075, tmp, 768 * 450);
-    cpu_scale_center8(rnd565, W, H, tmp, 768, 450);
+    cpu_scale_center8(rnd565, W, H, tmp, 768, 450, 0);
     check("random x0.75 center+8bit+round", o_075, tmp, 768 * 450);
+    cpu_scale_center8(rnd565, W, H, tmp, 768, 450, 4);
+    check("random x0.75 center+8bit+drop4", o_075, tmp, 768 * 450);
     ppa_srm_blocking(rnduyvy, W, H, PPA_SRM_COLOR_MODE_YUV422_UYVY, o_yuv, W, H, PPA_SRM_ROTATION_ANGLE_0, 1.0f);
     cpu_uyvy_approx(rnduyvy, tmp, n);
     check("random yuv  approx+round", o_yuv, tmp, n);
     cpu_uyvy_trm(rnduyvy, tmp, n);
     check("random yuv  trm+floor", o_yuv, tmp, n);
+    sweep_scales(rnd565, o, tmp);
 
     /* A. NON_BLOCKING */
     test_nonblocking(src565, o, load, 4 * 1024 * 1024 / 4);

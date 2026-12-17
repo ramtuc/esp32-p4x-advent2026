@@ -44,6 +44,7 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 | `06-ethernet-usb/eth_link` | EMAC と IP101（`espressif/ip101`）で Ethernet を起こし、PHY の ID・リンク・DHCP の IP を表示（MAC アドレスは出さない） | 有線通信（Ethernet と USB HS） |
 | `06-ethernet-usb/eth_iperf` | Ethernet（EMAC と IP101）で IP アドレスを取り、J19 に iperf のコンソール（`espressif/iperf-cmd`、iperf 2 と互換）を開く。速さの設定は ESP-IDF の `examples/ethernet/iperf` と同じ | 有線通信（Ethernet と USB HS） |
 | `09-ppa/ppa_bench` | PPA と CPU で、PSRAM 上の 1024×600 の画像の回転・拡大縮小・色の変換・塗りつぶしの時間を比べる | ハードウェアアクセラレータ PPA |
+| `09-ppa/ppa_check` | PPA と CPU の結果の違いの原因を、CPU 側の計算を変えて全画素で比べて調べる（拡大縮小は 1/16〜16 倍の 54 種類の倍率、YUV422 → RGB565 は TRM の式）。`PPA_TRANS_MODE_NON_BLOCKING` で、PPA が動いている間に CPU が計算できる量も測る。最後に、PPA の出力の画像を J19 に 16 進で送る | 同上 |
 
 ## ビルドと書き込み
 
