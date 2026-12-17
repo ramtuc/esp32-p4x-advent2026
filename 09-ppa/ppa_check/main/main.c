@@ -4,7 +4,8 @@
  * A. NON_BLOCKING: ppa_do_scale_rotate_mirror() が戻るまでの時間、終わるまでの時間、
  *    その間に CPU が回せた計算の回数（PPA が動いていないときと比べる）
  * B. 結果の違いの原因: CPU 版に「TRM 40.5.1.1 の式（切り捨て）」の YUV -> RGB と
- *    「画素の中心を基準に位置を取り、混ぜた結果を切り捨てる」拡大縮小を足し、PPA と全画素で比べる。
+ *    「画素の中心を基準に位置を取り、混ぜた結果を切り捨てる」拡大縮小と、それを 8 ビットに広げて混ぜて四捨五入する形を足し、
+ *    PPA と全画素で比べる。
  *    ppa_bench と同じ画像と、乱数の画像の 2 つで比べる
  * C. PPA の出力を 16 進の行で PC に送る（PC 側で PNG にする）
  *
@@ -21,6 +22,8 @@
 #include "esp_err.h"
 #include "esp_attr.h"
 #include "driver/ppa.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 
 #define W 1024
 #define H 600
@@ -185,6 +188,33 @@ static void cpu_scale_center(const uint16_t *src, int sw, int sh, uint16_t *dst,
                 uint32_t cc = (p10 >> shift[c]) & mask[c], d = (p11 >> shift[c]) & mask[c];
                 uint32_t v = (a * (256 - wx) * (256 - wy) + b * wx * (256 - wy) + cc * (256 - wx) * wy + d * wx * wy) >> 16;
                 out |= v << shift[c];
+            }
+            dst[y * dw + x] = (uint16_t)out;
+        }
+    }
+}
+
+// 上と同じ位置の取り方で、色を 8 ビットに広げて（下位は 0 で埋める）混ぜ、四捨五入してから RGB565 に戻す
+// （TRM 40.4 の「SRM は入力を ARGB8888 に変えてから処理する」に合わせた形。乱数の画像の結果から見つけた）
+static void cpu_scale_center8(const uint16_t *src, int sw, int sh, uint16_t *dst, int dw, int dh)
+{
+    center_axis(sw, dw, s_x0, s_x1, s_wx);
+    center_axis(sh, dh, s_y0, s_y1, s_wy);
+    static const uint32_t shift[3] = {11, 5, 0};
+    static const uint32_t mask[3] = {0x1F, 0x3F, 0x1F};
+    static const uint32_t up[3] = {3, 2, 3};  // 8 ビットに広げるときに左へずらす数
+    for (int y = 0; y < dh; y++) {
+        uint32_t wy = s_wy[y];
+        const uint16_t *r0 = src + s_y0[y] * sw, *r1 = src + s_y1[y] * sw;
+        for (int x = 0; x < dw; x++) {
+            uint32_t wx = s_wx[x];
+            uint16_t p00 = r0[s_x0[x]], p01 = r0[s_x1[x]], p10 = r1[s_x0[x]], p11 = r1[s_x1[x]];
+            uint32_t out = 0;
+            for (int c = 0; c < 3; c++) {
+                uint32_t a = ((p00 >> shift[c]) & mask[c]) << up[c], b = ((p01 >> shift[c]) & mask[c]) << up[c];
+                uint32_t cc = ((p10 >> shift[c]) & mask[c]) << up[c], d = ((p11 >> shift[c]) & mask[c]) << up[c];
+                uint32_t v8 = (a * (256 - wx) * (256 - wy) + b * wx * (256 - wy) + cc * (256 - wx) * wy + d * wx * wy + 32768) >> 16;
+                out |= (v8 >> up[c]) << shift[c];
             }
             dst[y * dw + x] = (uint16_t)out;
         }
@@ -379,6 +409,29 @@ static void test_nonblocking(const uint16_t *src565, uint16_t *out, const uint32
 
 /* ---------- C. 16 進で送る ---------- */
 
+// 画像を送るときは USB Serial/JTAG のドライバで書く。PC が読むまで待つので、取りこぼさない
+// （ドライバを入れる前の printf の経路は、送れないと少し待ってから捨てる）
+static void usj_out(const char *s, size_t len)
+{
+    while (len > 0) {
+        int n = usb_serial_jtag_write_bytes(s, len, portMAX_DELAY);
+        if (n > 0) {
+            s += n;
+            len -= n;
+        }
+    }
+}
+
+static void usj_driver_start(void)
+{
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    cfg.tx_buffer_size = 16384;
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
+    usb_serial_jtag_vfs_use_driver();
+}
+
 static void dump(const char *name, const void *buf, int w, int h, int bpp)
 {
     const uint8_t *p = buf;
@@ -387,7 +440,9 @@ static void dump(const char *name, const void *buf, int w, int h, int bpp)
     for (size_t i = 0; i < len; i++) {
         fnv = (fnv ^ p[i]) * 16777619u;
     }
-    printf("IMG %s %d %d %d\n", name, w, h, bpp);
+    char head[96];
+    int hl = snprintf(head, sizeof(head), "IMG %s %d %d %d\n", name, w, h, bpp);
+    usj_out(head, hl);
     static const char hex[] = "0123456789abcdef";
     char line[129 + 1];
     for (size_t off = 0; off < len; off += 64) {
@@ -397,13 +452,10 @@ static void dump(const char *name, const void *buf, int w, int h, int bpp)
             line[2 * k + 1] = hex[p[off + k] & 15];
         }
         line[2 * m] = '\n';
-        fwrite(line, 1, 2 * m + 1, stdout);
-        if ((off / 64) % 256 == 255) {
-            vTaskDelay(1);  // IDLE を回してタスクの watchdog を止めない
-        }
+        usj_out(line, 2 * m + 1);
     }
-    printf("END %s %u %08" PRIx32 "\n", name, (unsigned)len, fnv);
-    fflush(stdout);
+    hl = snprintf(head, sizeof(head), "END %s %u %08" PRIx32 "\n", name, (unsigned)len, fnv);
+    usj_out(head, hl);
 }
 
 /* ---------- 本体 ---------- */
@@ -448,10 +500,14 @@ static void run(void *arg)
     check("bench half  origin+round (bench)", ppa_half, tmp, hn);
     cpu_scale_center(src565, W, H, tmp, W / 2, H / 2);
     check("bench half  center+floor", ppa_half, tmp, hn);
+    cpu_scale_center8(src565, W, H, tmp, W / 2, H / 2);
+    check("bench half  center+8bit+round", ppa_half, tmp, hn);
     cpu_scale_origin(half, W / 2, H / 2, cpu_x2, W, H);
     check("bench x2    origin+round (bench)", ppa_x2, cpu_x2, n);
     cpu_scale_center(half, W / 2, H / 2, tmp, W, H);
     check("bench x2    center+floor", ppa_x2, tmp, n);
+    cpu_scale_center8(half, W / 2, H / 2, tmp, W, H);
+    check("bench x2    center+8bit+round", ppa_x2, tmp, n);
     cpu_uyvy_approx(uyvy, cpu_yuv, n);
     check("bench yuv   approx+round (bench)", ppa_yuv, cpu_yuv, n);
     cpu_uyvy_trm(uyvy, tmp, n);
@@ -459,31 +515,41 @@ static void run(void *arg)
 
     /* B. 乱数の画像（隣の画素と値が大きく違うので、位置と丸めの違いがはっきり出る） */
     uint16_t *o = alloc_psram(n * 2);
+    uint16_t *o_x2 = alloc_psram(n * 2);
+    uint16_t *o_075 = alloc_psram(768 * 450 * 2);
+    uint16_t *o_yuv = alloc_psram(n * 2);
     ppa_srm_blocking(rnd565, W, H, PPA_SRM_COLOR_MODE_RGB565, o, W / 2, H / 2, PPA_SRM_ROTATION_ANGLE_0, 0.5f);
     cpu_scale_origin(rnd565, W, H, tmp, W / 2, H / 2);
     check("random half origin+round", o, tmp, hn);
     cpu_scale_center(rnd565, W, H, tmp, W / 2, H / 2);
     check("random half center+floor", o, tmp, hn);
-    ppa_srm_blocking(rndhalf, W / 2, H / 2, PPA_SRM_COLOR_MODE_RGB565, o, W, H, PPA_SRM_ROTATION_ANGLE_0, 2.0f);
+    cpu_scale_center8(rnd565, W, H, tmp, W / 2, H / 2);
+    check("random half center+8bit+round", o, tmp, hn);
+    ppa_srm_blocking(rndhalf, W / 2, H / 2, PPA_SRM_COLOR_MODE_RGB565, o_x2, W, H, PPA_SRM_ROTATION_ANGLE_0, 2.0f);
     cpu_scale_origin(rndhalf, W / 2, H / 2, tmp, W, H);
-    check("random x2   origin+round", o, tmp, n);
+    check("random x2   origin+round", o_x2, tmp, n);
     cpu_scale_center(rndhalf, W / 2, H / 2, tmp, W, H);
-    check("random x2   center+floor", o, tmp, n);
-    ppa_srm_blocking(rnd565, W, H, PPA_SRM_COLOR_MODE_RGB565, o, 768, 450, PPA_SRM_ROTATION_ANGLE_0, 0.75f);
+    check("random x2   center+floor", o_x2, tmp, n);
+    cpu_scale_center8(rndhalf, W / 2, H / 2, tmp, W, H);
+    check("random x2   center+8bit+round", o_x2, tmp, n);
+    ppa_srm_blocking(rnd565, W, H, PPA_SRM_COLOR_MODE_RGB565, o_075, 768, 450, PPA_SRM_ROTATION_ANGLE_0, 0.75f);
     cpu_scale_origin(rnd565, W, H, tmp, 768, 450);
-    check("random x0.75 origin+round", o, tmp, 768 * 450);
+    check("random x0.75 origin+round", o_075, tmp, 768 * 450);
     cpu_scale_center(rnd565, W, H, tmp, 768, 450);
-    check("random x0.75 center+floor", o, tmp, 768 * 450);
-    ppa_srm_blocking(rnduyvy, W, H, PPA_SRM_COLOR_MODE_YUV422_UYVY, o, W, H, PPA_SRM_ROTATION_ANGLE_0, 1.0f);
+    check("random x0.75 center+floor", o_075, tmp, 768 * 450);
+    cpu_scale_center8(rnd565, W, H, tmp, 768, 450);
+    check("random x0.75 center+8bit+round", o_075, tmp, 768 * 450);
+    ppa_srm_blocking(rnduyvy, W, H, PPA_SRM_COLOR_MODE_YUV422_UYVY, o_yuv, W, H, PPA_SRM_ROTATION_ANGLE_0, 1.0f);
     cpu_uyvy_approx(rnduyvy, tmp, n);
-    check("random yuv  approx+round", o, tmp, n);
+    check("random yuv  approx+round", o_yuv, tmp, n);
     cpu_uyvy_trm(rnduyvy, tmp, n);
-    check("random yuv  trm+floor", o, tmp, n);
+    check("random yuv  trm+floor", o_yuv, tmp, n);
 
     /* A. NON_BLOCKING */
     test_nonblocking(src565, o, load, 4 * 1024 * 1024 / 4);
 
-    /* C. 画像を送る */
+    /* C. 画像を送る（乱数の画像も送り、違う画素を PC で調べる） */
+    usj_driver_start();
     dump("src565", src565, W, H, 2);
     dump("ppa_rot90", ppa_rot, H, W, 2);
     dump("ppa_half", ppa_half, W / 2, H / 2, 2);
@@ -492,9 +558,15 @@ static void run(void *arg)
     dump("uyvy", uyvy, W, H, 2);
     dump("ppa_yuv", ppa_yuv, W, H, 2);
     dump("cpu_yuv", cpu_yuv, W, H, 2);
+    dump("rnd565", rnd565, W, H, 2);
+    dump("rndhalf", rndhalf, W / 2, H / 2, 2);
+    dump("rnduyvy", rnduyvy, W, H, 2);
+    dump("ppa_rnd_x2", o_x2, W, H, 2);
+    dump("ppa_rnd_075", o_075, 768, 450, 2);
+    dump("ppa_rnd_yuv", o_yuv, W, H, 2);
 
-    printf("done\n");
-    fflush(stdout);
+    usj_out("done\n", 5);
+    vTaskDelay(pdMS_TO_TICKS(500));
     vTaskDelete(NULL);
 }
 
