@@ -7,6 +7,7 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 - Qiita 記事（公開予定）: 【ESP32-S3】Deep Sleep と ULP RISC-V：タイマ・ボタン・加速度センサ LIS3DH の割り込みで起こす
 - Qiita 記事（公開予定）: 【ESP32-S3／P4】TWAI/CAN で ESP32-S3・ESP32-P4・UNO Q を 1 本のバスに：バス調停をオシロで見る
 - Qiita 記事（公開予定）: 【ESP32-S3 vs ESP32-P4】ESP-DSP で FFT の速さを測る：最適化版とベクトル命令の効き目、公表値とのずれの調査まで
+- Qiita 記事（公開予定）: 【ESP32-P4X】MIPI CSI → ISP → MIPI DSI のゼロコピーパイプライン：カメラの絵を写さずに液晶へ出し、バッファの渡し方と遅延を測る
 - Qiita 記事（公開予定）: 【ESP32-P4X】ハードウェアアクセラレータ PPA：回転・拡大縮小・色の変換を CPU と比べ、MIPI DSI の液晶に出す
 - Qiita 記事（公開予定、Elixir のカレンダー）: ESP32（リアルタイム制御）× ラズパイ（Elixir）：高速SPI通信で繋ぐ堅牢な協調エッジシステム
 
