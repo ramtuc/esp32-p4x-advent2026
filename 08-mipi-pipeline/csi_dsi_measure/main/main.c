@@ -524,6 +524,25 @@ static void print_bands(const char *label, const rec_t *r)
     printf("\n");
 }
 
+// 露光とゲインを入れ、黒と白（白い帯）を出したときの帯ごとの明るさを出す。白のときの画素の最大を返す
+static unsigned probe(esp_cam_sensor_device_t *cam, uint32_t ex, uint32_t gi)
+{
+    ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_EXPOSURE_VAL, &ex, sizeof(ex)));
+    ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_GAIN, &gi, sizeof(gi)));
+    rec_t dark, bright;
+    show(0);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    rec_last(&dark);
+    show(1);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    rec_last(&bright);
+    show(0);
+    printf(" probe exposure=%" PRIu32 " lines gain_index=%" PRIu32 " max: black %u white %u\n", ex, gi, dark.gmax, bright.gmax);
+    print_bands("black", &dark);
+    print_bands("white", &bright);
+    return bright.gmax;
+}
+
 static void measure_loop(esp_cam_sensor_device_t *cam)
 {
     printf("[D] loop\n");
@@ -536,34 +555,25 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
     ESP_ERROR_CHECK(esp_cache_msync(s_fb[1], FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_C2M));
     show(0);
 
-    // 露光を決め、ゲインを下から上げていって、白を出したときに飽和しないいちばん大きいゲインを選ぶ
+    // 白を出したときに飽和しない露光とゲインを選ぶ。
+    // まずゲインを最小にして、飽和しなくなるまで露光を半分にする。次に、飽和しない範囲でゲインを上げる
     uint32_t ex = LOOP_EXPOSURE;
     int gi_use = LOOP_GAIN;
-    ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_EXPOSURE_VAL, &ex, sizeof(ex)));
     if (gi_use < 0) {
-        static const uint32_t gains[] = {0, 24, 48, 72, 96, 120, 144, 168, 192};
+        while (probe(cam, ex, 0) > 55 && ex > 8) {
+            ex = ex / 2 < 8 ? 8 : ex / 2;
+        }
+        static const uint32_t gains[] = {24, 48, 72, 96, 120, 144, 168, 192};
         gi_use = 0;
         for (size_t i = 0; i < sizeof(gains) / sizeof(gains[0]); i++) {
-            uint32_t gi = gains[i];
-            ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_GAIN, &gi, sizeof(gi)));
-            rec_t dark, bright;
-            show(0);
-            vTaskDelay(pdMS_TO_TICKS(300));
-            rec_last(&dark);
-            show(1);
-            vTaskDelay(pdMS_TO_TICKS(300));
-            rec_last(&bright);
-            show(0);
-            printf(" probe exposure=%" PRIu32 " lines gain_index=%" PRIu32 " max: black %u white %u\n", ex, gi, dark.gmax, bright.gmax);
-            print_bands("black", &dark);
-            print_bands("white", &bright);
-            if (bright.gmax > 55 || dark.gmax > 55) {
+            if (probe(cam, ex, gains[i]) > 55) {
                 break;
             }
-            gi_use = (int)gi;
+            gi_use = (int)gains[i];
         }
     }
     uint32_t gi_set = (uint32_t)gi_use;
+    ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_EXPOSURE_VAL, &ex, sizeof(ex)));
     ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_GAIN, &gi_set, sizeof(gi_set)));
     vTaskDelay(pdMS_TO_TICKS(300));
     stat_print("msync", &s_msync, false);
