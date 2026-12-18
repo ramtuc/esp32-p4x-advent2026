@@ -44,6 +44,8 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 | `fft-s3-vs-p4/spectrum_demo` | ボードの上で作った疑似信号（48kHz、440・1000・3300Hz と 5000・5040Hz の組、小さな雑音）を、窓 → FFT（fc32 基数 4・sc16）→ 並べ替え → dB まで計算し、スペクトル・ピーク・雑音の床・段ごとの時間を出す。S3 と P4 のプリセット | ESP-DSP で FFT の速さを測る |
 | `06-ethernet-usb/eth_link` | EMAC と IP101（`espressif/ip101`）で Ethernet を起こし、PHY の ID・リンク・DHCP の IP を表示（MAC アドレスは出さない） | 有線通信（Ethernet と USB HS） |
 | `06-ethernet-usb/eth_iperf` | Ethernet（EMAC と IP101）で IP アドレスを取り、J19 に iperf のコンソール（`espressif/iperf-cmd`、iperf 2 と互換）を開く。速さの設定は ESP-IDF の `examples/ethernet/iperf` と同じ | 有線通信（Ethernet と USB HS） |
+| `08-mipi-pipeline/csi_dsi` | カメラ（SC2336、MIPI CSI）の絵を、ISP で RGB565 にして、7 型の液晶（EK79007、MIPI DSI）のフレームバッファに DMA でじかに書く（写しを作らない）。色ごとのゲインで色合いを直し、5 秒ごとにカメラの 1 枚の間隔と液晶の 1 画面の間隔を出す（`espressif/esp_cam_sensor` 1.7.0、`espressif/esp_lcd_ek79007` 2.0.2） | MIPI CSI/DSI ゼロコピーパイプライン |
+| `08-mipi-pipeline/csi_dsi_measure` | 同じパイプラインで、バッファの渡し方を 3 通り（じかに書く・CPU で写す・2 枚を切り替える）に変えて、間隔・写す時間・切り替えを待つ時間を測る。続けて、液晶に黒と白を交互に出し、それがカメラの絵に現れるまでの時間を測る（`idf.py -D LOOP_TRIALS=600` などで設定） | 同上 |
 | `09-ppa/ppa_bench` | PPA と CPU で、PSRAM 上の 1024×600 の画像の回転・拡大縮小・色の変換・塗りつぶしの時間を比べる | ハードウェアアクセラレータ PPA |
 | `09-ppa/ppa_check` | PPA と CPU の結果の違いの原因を、CPU 側の計算を変えて全画素で比べて調べる（拡大縮小は 1/16〜16 倍の 54 種類の倍率、YUV422 → RGB565 は TRM の式）。`PPA_TRANS_MODE_NON_BLOCKING` で、PPA が動いている間に CPU が計算できる量も測る。最後に、PPA の出力の画像を J19 に 16 進で送る | 同上 |
 | `09-ppa/ppa_lcd` | PPA の出力を、ボードに付属の 7 型の液晶（EK79007、1024×600、MIPI DSI）のフレームバッファに直接書く。縮小・色の変換・回転・拡大の結果を、書く場所をずらして 1 つの画面に並べる。液晶を動かす前と表示中とで、PPA の時間も比べる（`espressif/esp_lcd_ek79007` 2.0.2） | 同上 |
