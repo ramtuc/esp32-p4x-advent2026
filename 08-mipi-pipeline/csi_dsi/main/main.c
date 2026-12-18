@@ -220,7 +220,7 @@ static void csi_isp_init(void)
     // CSI: 2 レーンで受ける。
     // input / output は「ISP を通ったあとの絵を、メモリに書く前に変換するか」の指定。
     // ISP が RGB565 にするので、両方 RGB565（変換しない）にする。
-    // rev v3.x のチップで input を RAW8 にすると、ESP_ERR_NOT_SUPPORTED で止まる
+    // input をセンサの形式（RAW8）にすると、ESP-IDF v6.0.3 では ESP_ERR_NOT_SUPPORTED で止まる
     esp_cam_ctlr_csi_config_t csi_cfg = {
         .ctlr_id = 0,
         .h_res = W,

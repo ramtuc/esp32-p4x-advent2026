@@ -4,7 +4,8 @@
 //   A. direct: カメラの絵を、液晶に出しているフレームバッファにじかに書く（写しなし、1 枚）
 //   B. copy:   カメラ専用のバッファに書き、1 枚ごとに CPU でフレームバッファへ写す
 //   C. flip:   フレームバッファ 2 枚。出していない方に書き、書き終わったら出す枚を切り替える
-//   D. loop:   液晶に黒と白を交互に出し、それがカメラの絵に現れるまでの時間を測る
+//   D. loop:   液晶に黒と白い帯を交互に出し、それがカメラの絵に現れるまでの時間を測る
+//              （カメラを液晶に向けておく。白い帯の場所・露光・ゲインは、写り方を見て自分で選ぶ）
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -44,13 +45,13 @@
 
 // D. loop の設定（idf.py -D LOOP_TRIALS=200 のように、ビルドのときに変えられる）
 #ifndef LOOP_ROW0
-#define LOOP_ROW0 0        // 白くする行の範囲（LOOP_ROW0 以上、LOOP_ROW1 未満）。既定は画面の全部
-#endif
+#define LOOP_ROW0 -1       // 白くする液晶の行の範囲（LOOP_ROW0 以上、LOOP_ROW1 未満）。
+#endif                     // LOOP_ROW0 が -1 なら、40 行の帯を順に出して、カメラにいちばんよく写る帯を選ぶ
 #ifndef LOOP_ROW1
 #define LOOP_ROW1 H
 #endif
 #ifndef LOOP_EXPOSURE
-#define LOOP_EXPOSURE 60   // 露光（行の数）。1 行は 33.333 µs
+#define LOOP_EXPOSURE 30   // 露光（行の数）。1 行は 33.333 µs。白が飽和するなら、ここから半分ずつ短くする
 #endif
 #ifndef LOOP_GAIN
 #define LOOP_GAIN -1       // ゲインの表の番号。-1 なら、白が飽和しない中でいちばん大きい番号を選ぶ
@@ -131,7 +132,10 @@ typedef struct {
     int64_t t_end;
     uint16_t band[BANDS];  // 帯ごとの緑の平均（0〜63）の 256 倍
     uint8_t gmax;          // 見た画素の緑の最大（63 なら飽和）
+    uint32_t nsat;         // 緑が SAT_LEVEL 以上の画素の数（見た画素は 1 つおき）
 } rec_t;
+#define SAT_LEVEL 56
+#define STRIPE_H 40
 static rec_t s_rec[REC_N];
 static volatile uint32_t s_rec_w;
 
@@ -412,7 +416,7 @@ static void frame_task(void *arg)
             rec_t *r = &s_rec[s_rec_w % REC_N];
             r->t_end = t_end;
             const uint16_t *px = (const uint16_t *)buf;
-            uint32_t gmax = 0;
+            uint32_t gmax = 0, nsat = 0;
             for (int b = 0; b < BANDS; b++) {
                 uint32_t sum = 0, n = 0;
                 for (int y = b * (H / BANDS); y < (b + 1) * (H / BANDS); y += 2) {
@@ -424,11 +428,15 @@ static void frame_task(void *arg)
                         if (g > gmax) {
                             gmax = g;
                         }
+                        if (g >= SAT_LEVEL) {
+                            nsat++;
+                        }
                     }
                 }
                 r->band[b] = (uint16_t)(sum * 256 / n);
             }
             r->gmax = (uint8_t)gmax;
+            r->nsat = nsat;
             s_rec_w++;
             stat_add(&s_msync, (int32_t)(t2 - t1));
             stat_add(&s_band, (int32_t)(esp_timer_get_time() - t2));
@@ -524,7 +532,47 @@ static void print_bands(const char *label, const rec_t *r)
     printf("\n");
 }
 
-// 露光とゲインを入れ、黒と白（白い帯）を出したときの帯ごとの明るさを出す。白のときの画素の最大を返す
+// フレームバッファ 1 を、黒の中に白い帯（row0 以上、row1 未満の行）にする。フレームバッファ 0 を出している間に呼ぶ
+static void fill_stripe(int row0, int row1)
+{
+    memset(s_fb[1], 0x00, FB_SIZE);
+    memset(s_fb[1] + (size_t)row0 * W * 2, 0xff, (size_t)(row1 - row0) * W * 2);
+    ESP_ERROR_CHECK(esp_cache_msync(s_fb[1], FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_C2M));
+}
+
+// 40 行の白い帯を上から順に出し、カメラの絵の明るさがいちばん変わる帯の、最初の行を返す
+static int find_stripe(void)
+{
+    rec_t dark, bright;
+    show(0);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    rec_last(&dark);
+    int best_row = 0, best = -1;
+    for (int row = 0; row + STRIPE_H <= H; row += STRIPE_H) {
+        fill_stripe(row, row + STRIPE_H);
+        show(1);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        rec_last(&bright);
+        show(0);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        int step = 0;
+        for (int i = 0; i < BANDS; i++) {
+            int d = (int)bright.band[i] - (int)dark.band[i];
+            if (d > step) {
+                step = d;
+            }
+        }
+        printf(" stripe rows %d..%d: step %d\n", row, row + STRIPE_H - 1, step);
+        if (step > best) {
+            best = step;
+            best_row = row;
+        }
+    }
+    return best_row;
+}
+
+// 露光とゲインを入れ、黒と白い帯を出したときの帯ごとの明るさを出す。
+// 白い帯を出したときに増えた「飽和に近い画素」の数を返す（部屋の明かりなど、黒のときから明るい所は数えない）
 static unsigned probe(esp_cam_sensor_device_t *cam, uint32_t ex, uint32_t gi)
 {
     ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_EXPOSURE_VAL, &ex, sizeof(ex)));
@@ -537,36 +585,63 @@ static unsigned probe(esp_cam_sensor_device_t *cam, uint32_t ex, uint32_t gi)
     vTaskDelay(pdMS_TO_TICKS(300));
     rec_last(&bright);
     show(0);
-    printf(" probe exposure=%" PRIu32 " lines gain_index=%" PRIu32 " max: black %u white %u\n", ex, gi, dark.gmax, bright.gmax);
+    printf(" probe exposure=%" PRIu32 " lines gain_index=%" PRIu32 " max: black %u white %u, bright pixels: black %" PRIu32 " white %" PRIu32 "\n",
+           ex, gi, dark.gmax, bright.gmax, dark.nsat, bright.nsat);
     print_bands("black", &dark);
     print_bands("white", &bright);
-    return bright.gmax;
+    return bright.nsat > dark.nsat ? (unsigned)(bright.nsat - dark.nsat) : 0;
+}
+
+// カメラの絵の、行ごとの緑の平均（0〜63）の 16 倍を出す（白い帯が、絵のどの行に写っているかを見る）
+static void print_rows(const char *label)
+{
+    ESP_ERROR_CHECK(esp_cache_msync(s_cam_buf, FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
+    const uint16_t *px = (const uint16_t *)s_cam_buf;
+    printf("R,%s", label);
+    for (int y = 0; y < H; y++) {
+        uint32_t sum = 0;
+        for (int x = 0; x < W; x += 2) {
+            sum += (px[y * W + x] >> 5) & 63;
+        }
+        printf(",%u", (unsigned)(sum * 16 / (W / 2)));
+    }
+    printf("\n");
 }
 
 static void measure_loop(esp_cam_sensor_device_t *cam)
 {
     printf("[D] loop\n");
     set_mode(MODE_LOOP);  // カメラはカメラ専用のバッファへ。フレームバッファは 0 = 黒、1 = 黒の中に白い帯
-    printf(" white rows %d..%d\n", LOOP_ROW0, LOOP_ROW1 - 1);
     memset(s_fb[0], 0x00, FB_SIZE);
-    memset(s_fb[1], 0x00, FB_SIZE);
-    memset(s_fb[1] + (size_t)LOOP_ROW0 * W * 2, 0xff, (size_t)(LOOP_ROW1 - LOOP_ROW0) * W * 2);
     ESP_ERROR_CHECK(esp_cache_msync(s_fb[0], FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_C2M));
-    ESP_ERROR_CHECK(esp_cache_msync(s_fb[1], FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_C2M));
     show(0);
+    vTaskDelay(pdMS_TO_TICKS(100));
 
-    // 白を出したときに飽和しない露光とゲインを選ぶ。
-    // まずゲインを最小にして、飽和しなくなるまで露光を半分にする。次に、飽和しない範囲でゲインを上げる
     uint32_t ex = LOOP_EXPOSURE;
+    uint32_t g0 = 0;
+    ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_EXPOSURE_VAL, &ex, sizeof(ex)));
+    ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_GAIN, &g0, sizeof(g0)));
+
+    // 白い帯の場所を決める
+    int row0 = LOOP_ROW0, row1 = LOOP_ROW1;
+    if (row0 < 0) {
+        row0 = find_stripe();
+        row1 = row0 + STRIPE_H;
+    }
+    fill_stripe(row0, row1);
+    printf(" white rows %d..%d\n", row0, row1 - 1);
+
+    // 白い帯が飽和しない露光とゲインを選ぶ。
+    // まずゲインを最小にして、飽和しなくなるまで露光を半分にする。次に、飽和しない範囲でゲインを上げる
     int gi_use = LOOP_GAIN;
     if (gi_use < 0) {
-        while (probe(cam, ex, 0) > 55 && ex > 8) {
+        while (probe(cam, ex, 0) > 30 && ex > 8) {
             ex = ex / 2 < 8 ? 8 : ex / 2;
         }
         static const uint32_t gains[] = {24, 48, 72, 96, 120, 144, 168, 192};
         gi_use = 0;
         for (size_t i = 0; i < sizeof(gains) / sizeof(gains[0]); i++) {
-            if (probe(cam, ex, gains[i]) > 55) {
+            if (probe(cam, ex, gains[i]) > 30) {
                 break;
             }
             gi_use = (int)gains[i];
@@ -579,7 +654,15 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
     stat_print("msync", &s_msync, false);
     stat_print("bands", &s_band, false);
 
-    // 黒と白を切り替え、切り替えた 1 画面の始まり（t0）の前後のフレームを出す
+    // 黒のときと、白い帯のときの、行ごとの明るさ
+    print_rows("black");
+    show(1);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    print_rows("white");
+    show(0);
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    // 黒と白い帯を切り替え、切り替えた 1 画面の始まり（t0）の前後のフレームを出す
     printf(" trials exposure=%" PRIu32 " lines gain_index=%d\n", ex, gi_use);
     static rec_t snap[REC_N];
     for (int trial = 0; trial < LOOP_TRIALS; trial++) {
@@ -604,8 +687,8 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
                 continue;
             }
             printf("F,%d,%" PRId32, trial, (int32_t)dt);
-            for (int b = 0; b < BANDS; b++) {
-                printf(",%u", r->band[b]);
+            for (int i = 0; i < BANDS; i++) {
+                printf(",%u", r->band[i]);
             }
             printf("\n");
         }
