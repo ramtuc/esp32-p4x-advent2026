@@ -1,6 +1,6 @@
 dependencies:
   idf: '>=6.0'
-  # 7 型の液晶のコントローラ EK79007 のドライバ（コンポーネントレジストリ）
+  # 7 インチ液晶のコントローラ EK79007 のドライバ（コンポーネントレジストリから取得）
   espressif/esp_lcd_ek79007: '^2.0.2'
-  # カメラのセンサ（SC2336 など）のドライバ。ESP-IDF v6.0.3 の examples/peripherals/camera と同じ 1.x
+  # カメラセンサ（SC2336 など）のドライバ。ESP-IDF v6.0.3 の examples/peripherals/camera と同じ 1.x 系
   espressif/esp_cam_sensor: '^1.2.1'

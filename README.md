@@ -7,7 +7,7 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 - Qiita 記事（公開予定）: 【ESP32-S3】Deep Sleep と ULP RISC-V：タイマ・ボタン・加速度センサ LIS3DH の割り込みで起こす
 - Qiita 記事（公開予定）: 【ESP32-S3／P4】TWAI/CAN で ESP32-S3・ESP32-P4・UNO Q を 1 本のバスに：バス調停をオシロで見る
 - Qiita 記事（公開予定）: 【ESP32-S3 vs ESP32-P4】ESP-DSP で FFT の速さを測る：最適化版とベクトル命令の効き目、公表値とのずれの調査まで
-- Qiita 記事（公開予定）: 【ESP32-P4X】MIPI CSI → ISP → MIPI DSI のゼロコピーパイプライン：カメラの絵を写さずに液晶へ出し、バッファの渡し方と遅延を測る
+- Qiita 記事（公開予定）: 【ESP32-P4X】カメラから液晶まで何 ms？ MIPI CSI → ISP → MIPI DSI をゼロコピーでつなぎ、バッファの渡し方 3 通りで遅延を測る
 - Qiita 記事（公開予定）: 【ESP32-P4X】ハードウェアアクセラレータ PPA：回転・拡大縮小・色の変換を CPU と比べ、MIPI DSI の液晶に出す
 - Qiita 記事（公開予定、Elixir のカレンダー）: ESP32（リアルタイム制御）× ラズパイ（Elixir）：高速SPI通信で繋ぐ堅牢な協調エッジシステム
 
@@ -45,8 +45,8 @@ Qiita Advent Calendar 2026「ESP32」に書いた記事（ESP32-P4X-Function-EV-
 | `fft-s3-vs-p4/spectrum_demo` | ボードの上で作った疑似信号（48kHz、440・1000・3300Hz と 5000・5040Hz の組、小さな雑音）を、窓 → FFT（fc32 基数 4・sc16）→ 並べ替え → dB まで計算し、スペクトル・ピーク・雑音の床・段ごとの時間を出す。S3 と P4 のプリセット | ESP-DSP で FFT の速さを測る |
 | `06-ethernet-usb/eth_link` | EMAC と IP101（`espressif/ip101`）で Ethernet を起こし、PHY の ID・リンク・DHCP の IP を表示（MAC アドレスは出さない） | 有線通信（Ethernet と USB HS） |
 | `06-ethernet-usb/eth_iperf` | Ethernet（EMAC と IP101）で IP アドレスを取り、J19 に iperf のコンソール（`espressif/iperf-cmd`、iperf 2 と互換）を開く。速さの設定は ESP-IDF の `examples/ethernet/iperf` と同じ | 有線通信（Ethernet と USB HS） |
-| `08-mipi-pipeline/csi_dsi` | カメラ（SC2336、MIPI CSI）の絵を、ISP で RGB565 にして、7 型の液晶（EK79007、MIPI DSI）のフレームバッファに DMA でじかに書く（写しを作らない）。色ごとのゲインで色合いを直し、5 秒ごとにカメラの 1 枚の間隔と液晶の 1 画面の間隔を出す（`espressif/esp_cam_sensor` 1.7.0、`espressif/esp_lcd_ek79007` 2.0.2） | MIPI CSI/DSI ゼロコピーパイプライン |
-| `08-mipi-pipeline/csi_dsi_measure` | 同じパイプラインで、バッファの渡し方を 3 通り（じかに書く・CPU で写す・2 枚を切り替える）に変えて、間隔・写す時間・切り替えを待つ時間を測る。続けて、液晶に黒と白を交互に出し、それがカメラの絵に現れるまでの時間を測る（`idf.py -D LOOP_TRIALS=600` などで設定） | 同上 |
+| `08-mipi-pipeline/csi_dsi` | カメラ（SC2336、MIPI CSI）の映像を ISP で RGB565 に変換し、7 インチ液晶（EK79007、MIPI DSI）のフレームバッファに DMA で直接書き込む（ゼロコピー）。ホワイトバランスゲインで色を補正し、5 秒ごとにカメラのフレーム周期と液晶のリフレッシュ周期を表示する（`espressif/esp_cam_sensor` 1.7.0、`espressif/esp_lcd_ek79007` 2.0.2） | MIPI CSI/DSI ゼロコピーパイプライン |
+| `08-mipi-pipeline/csi_dsi_measure` | 同じパイプラインで、バッファの渡し方を 3 通り（直接書き込み・CPU コピー・ダブルバッファ）に変えて、周期・コピーにかかる時間・切り替えの待ち時間を測る。続けて、液晶に黒と白い帯を交互に表示し、それがカメラの画像に現れるまでの時間を測る（`idf.py -D LOOP_TRIALS=600` などで設定） | 同上 |
 | `09-ppa/ppa_bench` | PPA と CPU で、PSRAM 上の 1024×600 の画像の回転・拡大縮小・色の変換・塗りつぶしの時間を比べる | ハードウェアアクセラレータ PPA |
 | `09-ppa/ppa_check` | PPA と CPU の結果の違いの原因を、CPU 側の計算を変えて全画素で比べて調べる（拡大縮小は 1/16〜16 倍の 54 種類の倍率、YUV422 → RGB565 は TRM の式）。`PPA_TRANS_MODE_NON_BLOCKING` で、PPA が動いている間に CPU が計算できる量も測る。最後に、PPA の出力の画像を J19 に 16 進で送る | 同上 |
 | `09-ppa/ppa_lcd` | PPA の出力を、ボードに付属の 7 型の液晶（EK79007、1024×600、MIPI DSI）のフレームバッファに直接書く。縮小・色の変換・回転・拡大の結果を、書く場所をずらして 1 つの画面に並べる。液晶を動かす前と表示中とで、PPA の時間も比べる（`espressif/esp_lcd_ek79007` 2.0.2） | 同上 |

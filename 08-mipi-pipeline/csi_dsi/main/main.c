@@ -1,8 +1,8 @@
-// カメラ（SC2336）→ MIPI CSI → ISP → フレームバッファ → MIPI DSI → 7 型の液晶
+// カメラ（SC2336）→ MIPI CSI → ISP → フレームバッファ → MIPI DSI → 7 インチ液晶
 // ESP32-P4X-Function-EV-Board、ESP-IDF v6.0.3
 //
-// カメラの絵を、液晶のドライバのフレームバッファに DMA でじかに書く（写しを作らない）。
-// 5 秒ごとに、カメラの 1 枚の間隔と、液晶の 1 画面の間隔を出す。
+// カメラの映像を、液晶ドライバのフレームバッファに DMA で直接書き込む（コピーしない）。
+// 5 秒ごとに、カメラのフレーム周期と液晶のリフレッシュ周期を表示する。
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,15 +28,15 @@
 #define H 600
 #define FB_SIZE ((size_t)W * H * 2)  // RGB565 は 1 画素 2 バイト
 
-#define PIN_LCD_RST 27  // 液晶のアダプタ基板の RST_LCD
-#define PIN_LCD_BL  26  // 液晶のアダプタ基板の PWM（バックライト）
+#define PIN_LCD_RST 27  // 液晶アダプタ基板の RST_LCD
+#define PIN_LCD_BL  26  // 液晶アダプタ基板の PWM（バックライト）
 #define PIN_CAM_SDA 7   // カメラの設定用の I2C（SCCB）
 #define PIN_CAM_SCL 8
 
 #define CAM_FORMAT "MIPI_2lane_24Minput_RAW8_1024x600_30fps"
 #define CSI_LANE_MBPS 200
 
-/* ---------- 間隔の記録（割り込みの中から呼ぶ） ---------- */
+/* ---------- 周期の記録（割り込みの中から呼ぶ） ---------- */
 
 typedef struct {
     int64_t last;
@@ -63,7 +63,7 @@ static inline void span_add(span_t *s, int64_t now)
 
 static void span_print(const char *name, span_t *s)
 {
-    span_t c = *s;  // 割り込みと取り合うが、目安の表示なので写すだけにする
+    span_t c = *s;  // 割り込みと競合するが、目安の表示なのでコピーするだけにする
     s->sum = 0;
     s->n = 0;
     if (c.n == 0) {
@@ -78,10 +78,10 @@ static void span_print(const char *name, span_t *s)
 /* ---------- 液晶（MIPI DSI） ---------- */
 
 static esp_lcd_panel_handle_t s_panel;
-static uint8_t *s_fb;  // 液晶のドライバが PSRAM に確保したフレームバッファ
+static uint8_t *s_fb;  // 液晶ドライバが PSRAM に確保したフレームバッファ
 static span_t s_dsi_span;
 
-// DSI が 1 画面ぶんを送り終えるたびに呼ばれる（割り込みの中）
+// DSI が 1 画面分を送り終えるたびに呼ばれる（割り込みの中）
 static bool on_dsi_frame(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *edata, void *ctx)
 {
     span_add(&s_dsi_span, esp_timer_get_time());
@@ -90,22 +90,22 @@ static bool on_dsi_frame(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_d
 
 static void lcd_init(void)
 {
-    // バックライトは、絵が出るまで消しておく
+    // バックライトは、映像が出るまで消しておく
     gpio_config_t bl = {.pin_bit_mask = 1ULL << PIN_LCD_BL, .mode = GPIO_MODE_OUTPUT};
     ESP_ERROR_CHECK(gpio_config(&bl));
     gpio_set_level(PIN_LCD_BL, 0);
 
-    // MIPI の PHY の電源。チップの中の LDO の 3 番（VO3）から 2.5V を出す。DSI と CSI で共通
+    // MIPI PHY の電源。チップ内蔵の LDO のチャンネル 3（VO3）から 2.5V を出力する。DSI と CSI で共通
     esp_ldo_channel_handle_t ldo = NULL;
     esp_ldo_channel_config_t ldo_cfg = {.chan_id = 3, .voltage_mv = 2500};
     ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo_cfg, &ldo));
 
-    // データのレーンは 2 本、1 本あたり 1000Mbps
+    // データレーンは 2 本、1 本あたり 1000Mbps
     esp_lcd_dsi_bus_handle_t bus = NULL;
     esp_lcd_dsi_bus_config_t bus_cfg = {.bus_id = 0, .num_data_lanes = 2, .lane_bit_rate_mbps = 1000};
     ESP_ERROR_CHECK(esp_lcd_new_dsi_bus(&bus_cfg, &bus));
 
-    // 液晶のコントローラにコマンドを送る口
+    // 液晶コントローラへコマンドを送るための IO
     esp_lcd_panel_io_handle_t io = NULL;
     esp_lcd_dbi_io_config_t dbi_cfg = EK79007_PANEL_IO_DBI_CONFIG();
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_dbi(bus, &dbi_cfg, &io));
@@ -121,7 +121,7 @@ static void lcd_init(void)
     };
     ESP_ERROR_CHECK(esp_lcd_new_panel_ek79007(io, &dev_cfg, &s_panel));
 
-    // フレームバッファの番地をもらう。カメラの絵は、ここにじかに書かせる
+    // フレームバッファのアドレスを取得する。カメラの映像は、ここに直接書き込ませる
     void *fb = NULL;
     ESP_ERROR_CHECK(esp_lcd_dpi_panel_get_frame_buffer(s_panel, 1, &fb));
     s_fb = fb;
@@ -130,7 +130,7 @@ static void lcd_init(void)
     ESP_ERROR_CHECK(esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, NULL));
 }
 
-/* ---------- カメラのセンサ（I2C で設定する） ---------- */
+/* ---------- カメラセンサ（I2C で設定する） ---------- */
 
 static esp_cam_sensor_device_t *sensor_detect(void)
 {
@@ -144,8 +144,8 @@ static esp_cam_sensor_device_t *sensor_detect(void)
     i2c_master_bus_handle_t i2c = NULL;
     ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &i2c));
 
-    // esp_cam_sensor は、menuconfig で入れたセンサごとの「調べる関数」を 1 つの表にまとめている。
-    // 表を順に試し、I2C のアドレスに居て、ID が合ったセンサを使う
+    // esp_cam_sensor は、menuconfig で有効にしたセンサごとの検出関数を 1 つの配列にまとめている。
+    // 配列を順に試し、I2C のアドレスから応答があり、ID が一致したセンサを使う
     esp_cam_sensor_config_t cam_cfg = {.reset_pin = -1, .pwdn_pin = -1, .xclk_pin = -1};
     for (esp_cam_sensor_detect_fn_t *p = &__esp_cam_sensor_detect_fn_array_start; p < &__esp_cam_sensor_detect_fn_array_end; p++) {
         if (p->port != ESP_CAM_SENSOR_MIPI_CSI) {
@@ -168,7 +168,7 @@ static esp_cam_sensor_device_t *sensor_detect(void)
     return NULL;
 }
 
-// 出力の形式を名前で選び、センサに絵を出させる
+// 出力フォーマットを名前で選び、センサに映像の出力を開始させる
 static bool sensor_start(esp_cam_sensor_device_t *cam, const char *name)
 {
     esp_cam_sensor_format_array_t arr = {0};
@@ -193,8 +193,8 @@ static isp_proc_handle_t s_isp;
 static span_t s_csi_span;
 static volatile uint32_t s_csi_errors;
 
-// 次の 1 枚をどこに書くかを、CSI のドライバが聞いてくる（割り込みの中）。
-// 液晶のフレームバッファそのものを答える
+// 次のフレームをどこに書き込むかを、CSI ドライバが問い合わせてくる（割り込みの中）。
+// 液晶のフレームバッファそのものを返す
 static bool on_get_new_trans(esp_cam_ctlr_handle_t h, esp_cam_ctlr_trans_t *trans, void *ctx)
 {
     trans->buffer = s_fb;
@@ -202,7 +202,7 @@ static bool on_get_new_trans(esp_cam_ctlr_handle_t h, esp_cam_ctlr_trans_t *tran
     return false;
 }
 
-// 1 枚を書き終えた（割り込みの中）
+// 1 フレームの書き込みが完了した（割り込みの中）
 static bool on_trans_finished(esp_cam_ctlr_handle_t h, esp_cam_ctlr_trans_t *trans, void *ctx)
 {
     span_add(&s_csi_span, esp_timer_get_time());
@@ -217,10 +217,10 @@ static bool on_csi_error(esp_cam_ctlr_handle_t h, const esp_cam_ctlr_error_event
 
 static void csi_isp_init(void)
 {
-    // CSI: 2 レーンで受ける。
-    // input / output は「ISP を通ったあとの絵を、メモリに書く前に変換するか」の指定。
-    // ISP が RGB565 にするので、両方 RGB565（変換しない）にする。
-    // input をセンサの形式（RAW8）にすると、ESP-IDF v6.0.3 では ESP_ERR_NOT_SUPPORTED で止まる
+    // CSI: 2 レーンで受信する。
+    // input / output は「ISP を通ったあとの映像を、メモリに書き込む前に変換するか」の指定。
+    // ISP が RGB565 に変換するので、両方 RGB565（変換なし）にする。
+    // input をセンサのフォーマット（RAW8）にすると、ESP-IDF v6.0.3 では ESP_ERR_NOT_SUPPORTED で止まる
     esp_cam_ctlr_csi_config_t csi_cfg = {
         .ctlr_id = 0,
         .h_res = W,
@@ -230,7 +230,7 @@ static void csi_isp_init(void)
         .input_data_color_type = CAM_CTLR_COLOR_RGB565,
         .output_data_color_type = CAM_CTLR_COLOR_RGB565,
         .queue_items = 1,
-        .bk_buffer_dis = 1,  // 予備のバッファ（1 枚ぶん）を、ドライバに確保させない
+        .bk_buffer_dis = 1,  // 予備のバッファ（1 フレーム分）をドライバに確保させない
     };
     ESP_ERROR_CHECK(esp_cam_new_csi_ctlr(&csi_cfg, &s_csi));
     esp_cam_ctlr_evt_cbs_t cbs = {
@@ -241,7 +241,7 @@ static void csi_isp_init(void)
     ESP_ERROR_CHECK(esp_cam_ctlr_register_event_callbacks(s_csi, &cbs, NULL));
     ESP_ERROR_CHECK(esp_cam_ctlr_enable(s_csi));
 
-    // ISP: センサの RAW8（色の並びは BGGR）を RGB565 にする
+    // ISP: センサの RAW8（ベイヤー配列は BGGR）を RGB565 に変換する
     esp_isp_processor_cfg_t isp_cfg = {
         .clk_hz = 80 * 1000 * 1000,
         .input_data_source = ISP_INPUT_DATA_SOURCE_CSI,
@@ -260,14 +260,14 @@ static void csi_isp_init(void)
     ESP_ERROR_CHECK(esp_isp_wbg_enable(s_isp));
 }
 
-/* ---------- 色合い（ホワイトバランス） ---------- */
+/* ---------- ホワイトバランス ---------- */
 
 static uint32_t s_gain_r = 256, s_gain_b = 256;
 
-// 絵の全体を平均すると灰色になる、と見なして、赤と青のゲインを緑に合わせる
+// 画像全体を平均するとグレーになると仮定して、赤と青のゲインを緑に合わせる
 static void white_balance_update(void)
 {
-    // DMA が書いたメモリを CPU で読む前に、キャッシュに残っている古い中身を捨てる
+    // DMA が書き込んだメモリを CPU から読む前に、キャッシュに残っている古い内容を破棄する
     ESP_ERROR_CHECK(esp_cache_msync(s_fb, FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
     const uint16_t *px = (const uint16_t *)s_fb;
     uint32_t r = 0, g = 0, b = 0;
@@ -282,7 +282,7 @@ static void white_balance_update(void)
     if (r == 0 || b == 0) {
         return;
     }
-    // 読んだ絵には今のゲインがかかっているので、比を掛けて直す。1〜4 倍に収める
+    // 読んだ画像には現在のゲインが掛かっているので、比を掛けて補正する。1〜4 倍に収める
     s_gain_r = s_gain_r * g / r;
     s_gain_b = s_gain_b * g / b;
     s_gain_r = s_gain_r < 256 ? 256 : (s_gain_r > 1023 ? 1023 : s_gain_r);
@@ -291,7 +291,7 @@ static void white_balance_update(void)
     ESP_ERROR_CHECK(esp_isp_wbg_set_wb_gain(s_isp, gain));
 }
 
-/* ---------- 本体 ---------- */
+/* ---------- メイン ---------- */
 
 void app_main(void)
 {
@@ -309,14 +309,14 @@ void app_main(void)
     }
     csi_isp_init();
 
-    // 液晶をリセットし、カメラの取り込みを始めてから、液晶を初期化して絵を出す
+    // 液晶をリセットし、カメラの取り込みを開始してから、液晶を初期化して映像を表示する
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_cam_ctlr_start(s_csi));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
     gpio_set_level(PIN_LCD_BL, 1);
     printf("pipeline started\n");
 
-    // ここから先、CPU は絵を運ばない。1 秒ごとに色合いを直し、5 秒ごとに間隔を出すだけ
+    // ここから先、CPU は映像データを運ばない。1 秒ごとにホワイトバランスを調整し、5 秒ごとに周期を表示するだけ
     for (int sec = 1;; sec++) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         white_balance_update();

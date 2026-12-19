@@ -1,11 +1,11 @@
-// カメラ（SC2336）→ MIPI CSI → ISP → フレームバッファ → MIPI DSI → 7 型の液晶 を、
-// バッファの渡し方を変えて測る。ESP32-P4X-Function-EV-Board、ESP-IDF v6.0.3
+// カメラ（SC2336）→ MIPI CSI → ISP → フレームバッファ → MIPI DSI → 7 インチ液晶を、
+// バッファの渡し方を変えて測定する。ESP32-P4X-Function-EV-Board、ESP-IDF v6.0.3
 //
-//   A. direct: カメラの絵を、液晶に出しているフレームバッファにじかに書く（写しなし、1 枚）
-//   B. copy:   カメラ専用のバッファに書き、1 枚ごとに CPU でフレームバッファへ写す
-//   C. flip:   フレームバッファ 2 枚。出していない方に書き、書き終わったら出す枚を切り替える
-//   D. loop:   液晶に黒と白い帯を交互に出し、それがカメラの絵に現れるまでの時間を測る
-//              （カメラを液晶に向けておく。白い帯の場所・露光・ゲインは、写り方を見て自分で選ぶ）
+//   A. direct: カメラの映像を、表示中のフレームバッファに直接書き込む（コピーなし、バッファ 1 枚）
+//   B. copy:   カメラ専用のバッファに書き込み、1 フレームごとに CPU でフレームバッファへコピーする
+//   C. flip:   フレームバッファ 2 枚（ダブルバッファ）。表示していないほうに書き込み、書き終わったら表示するバッファを切り替える
+//   D. loop:   液晶に黒と白い帯を交互に表示し、それがカメラの画像に現れるまでの時間を測る
+//              （カメラを液晶に向けておく。白い帯の位置・露光時間・ゲインは、写り具合を見てプログラムが選ぶ）
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,18 +43,18 @@
 #define CAM_FORMAT "MIPI_2lane_24Minput_RAW8_1024x600_30fps"
 #define CSI_LANE_MBPS 200
 
-// D. loop の設定（idf.py -D LOOP_TRIALS=200 のように、ビルドのときに変えられる）
+// D. loop の設定（idf.py -D LOOP_TRIALS=200 のように、ビルド時に変更できる）
 #ifndef LOOP_ROW0
 #define LOOP_ROW0 -1       // 白くする液晶の行の範囲（LOOP_ROW0 以上、LOOP_ROW1 未満）。
-#endif                     // LOOP_ROW0 が -1 なら、40 行の帯を順に出して、カメラにいちばんよく写る帯を選ぶ
+#endif                     // LOOP_ROW0 が -1 なら、40 行の帯を順に表示して、カメラにもっともよく写る帯を選ぶ
 #ifndef LOOP_ROW1
 #define LOOP_ROW1 H
 #endif
 #ifndef LOOP_EXPOSURE
-#define LOOP_EXPOSURE 30   // 露光（行の数）。1 行は 33.333 µs。白が飽和するなら、ここから半分ずつ短くする
+#define LOOP_EXPOSURE 30   // 露光時間（行数）。1 行は 33.333 µs。白が飽和する場合は、ここから半分ずつ短くする
 #endif
 #ifndef LOOP_GAIN
-#define LOOP_GAIN -1       // ゲインの表の番号。-1 なら、白が飽和しない中でいちばん大きい番号を選ぶ
+#define LOOP_GAIN -1       // ゲインテーブルのインデックス。-1 なら、白が飽和しない範囲でもっとも大きいインデックスを選ぶ
 #endif
 #ifndef LOOP_TRIALS
 #define LOOP_TRIALS 600
@@ -99,17 +99,17 @@ static void stat_print(const char *name, stat_t *s, bool as_rate)
     }
 }
 
-/* ---------- 共有する変数 ---------- */
+/* ---------- 共有変数 ---------- */
 
 typedef enum { MODE_DIRECT, MODE_COPY, MODE_FLIP, MODE_LOOP } pipe_mode_t;
 
 static volatile pipe_mode_t s_mode = MODE_DIRECT;
-static volatile bool s_hold;       // true の間、絵を止める（カメラには、見ていないバッファに書かせる）
+static volatile bool s_hold;       // true の間、映像を止める（カメラには、表示していないバッファに書き込ませる）
 static esp_lcd_panel_handle_t s_panel;
-static uint8_t *s_fb[2];           // 液晶のドライバのフレームバッファ（2 枚）
+static uint8_t *s_fb[2];           // 液晶ドライバのフレームバッファ（2 枚）
 static uint8_t *s_cam_buf;         // カメラ専用のバッファ
-static volatile int s_front;       // 液晶に出している枚
-static int s_csi_idx;              // CSI が書いている枚（flip のとき）
+static volatile int s_front;       // 液晶に表示しているバッファの番号
+static int s_csi_idx;              // CSI が書き込んでいるバッファの番号（flip のとき）
 static TaskHandle_t s_frame_task;
 
 static volatile int64_t s_csi_end_time, s_dsi_time;
@@ -117,9 +117,9 @@ static uint8_t *volatile s_csi_end_buf;
 static volatile uint32_t s_csi_frames, s_csi_errors, s_csi_err_bits;
 static stat_t s_csi_span, s_dsi_span, s_work, s_flip_wait, s_msync, s_band;
 
-static volatile bool s_flip_mark;  // flip: 次の DSI の 1 画面の始まりで、切り替えまでの時間を記録する
+static volatile bool s_flip_mark;  // flip: 次の DSI の 1 画面の開始時に、切り替えまでの時間を記録する
 static volatile int64_t s_flip_from;
-static volatile bool s_t0_mark;    // loop: 次の DSI の 1 画面の始まりの時刻を s_t0 に入れる
+static volatile bool s_t0_mark;    // loop: 次の DSI の 1 画面の開始時刻を s_t0 に入れる
 static volatile int64_t s_t0;
 
 #define PHASE_N 96
@@ -131,8 +131,8 @@ static volatile uint32_t s_phase_n = PHASE_N;
 typedef struct {
     int64_t t_end;
     uint16_t band[BANDS];  // 帯ごとの緑の平均（0〜63）の 256 倍
-    uint8_t gmax;          // 見た画素の緑の最大（63 なら飽和）
-    uint32_t nsat;         // 緑が SAT_LEVEL 以上の画素の数（見た画素は 1 つおき）
+    uint8_t gmax;          // サンプリングした画素の緑の最大値（63 なら飽和）
+    uint32_t nsat;         // 緑が SAT_LEVEL 以上の画素数（サンプリングは 1 画素おき）
 } rec_t;
 #define SAT_LEVEL 56
 #define STRIPE_H 40
@@ -198,14 +198,14 @@ static void lcd_init(void)
     ESP_ERROR_CHECK(esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, NULL));
 }
 
-// 液晶に出す枚を選ぶ。フレームバッファそのものを渡すと、ドライバは写さずに、次の 1 画面からその枚を出す
+// 液晶に表示するバッファを選ぶ。フレームバッファそのものを渡すと、ドライバはコピーせずに、次の 1 画面からそのバッファを表示する
 static void show(int idx)
 {
     ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(s_panel, 0, 0, W, H, s_fb[idx]));
     s_front = idx;
 }
 
-/* ---------- カメラのセンサ ---------- */
+/* ---------- カメラセンサ ---------- */
 
 static esp_cam_sensor_device_t *sensor_detect(void)
 {
@@ -266,7 +266,7 @@ static esp_cam_ctlr_handle_t s_csi;
 static isp_proc_handle_t s_isp;
 static uint32_t s_gain_r = 256, s_gain_b = 256;
 
-// 次の 1 枚をどこに書くかを、CSI のドライバが聞いてくる（割り込みの中）
+// 次のフレームをどこに書き込むかを、CSI ドライバが問い合わせてくる（割り込みの中）
 static bool on_get_new_trans(esp_cam_ctlr_handle_t h, esp_cam_ctlr_trans_t *trans, void *ctx)
 {
     uint8_t *buf;
@@ -276,7 +276,7 @@ static bool on_get_new_trans(esp_cam_ctlr_handle_t h, esp_cam_ctlr_trans_t *tran
         buf = s_fb[s_csi_idx];
         break;
     case MODE_FLIP:
-        s_csi_idx ^= 1;  // 今書き終えた枚ではない方
+        s_csi_idx ^= 1;  // 今書き終えたバッファではないほう
         buf = s_fb[s_csi_idx];
         break;
     default:
@@ -288,7 +288,7 @@ static bool on_get_new_trans(esp_cam_ctlr_handle_t h, esp_cam_ctlr_trans_t *tran
     return false;
 }
 
-// 1 枚を書き終えた（割り込みの中）
+// 1 フレームの書き込みが完了した（割り込みの中）
 static bool on_trans_finished(esp_cam_ctlr_handle_t h, esp_cam_ctlr_trans_t *trans, void *ctx)
 {
     int64_t t = esp_timer_get_time();
@@ -324,7 +324,7 @@ static void csi_isp_init(void)
         .input_data_color_type = CAM_CTLR_COLOR_RGB565,
         .output_data_color_type = CAM_CTLR_COLOR_RGB565,
         .queue_items = 1,
-        .bk_buffer_dis = 1,  // 予備のバッファ（1 枚ぶん）を、ドライバに確保させない
+        .bk_buffer_dis = 1,  // 予備のバッファ（1 フレーム分）をドライバに確保させない
     };
     ESP_ERROR_CHECK(esp_cam_new_csi_ctlr(&csi_cfg, &s_csi));
     esp_cam_ctlr_evt_cbs_t cbs = {
@@ -353,7 +353,7 @@ static void csi_isp_init(void)
     ESP_ERROR_CHECK(esp_isp_wbg_enable(s_isp));
 }
 
-// 絵の全体を平均すると灰色になる、と見なして、赤と青のゲインを緑に合わせる（csi_dsi と同じ）
+// 画像全体を平均するとグレーになると仮定して、赤と青のゲインを緑に合わせる（csi_dsi と同じ）
 static void white_balance_update(const uint8_t *fb)
 {
     ESP_ERROR_CHECK(esp_cache_msync((void *)fb, FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
@@ -379,7 +379,7 @@ static void white_balance_update(const uint8_t *fb)
     printf("  wb: mean r=%.1f g=%.1f b=%.1f -> gain r=%.2f b=%.2f\n", r / 9600.0, g / 9600.0, b / 9600.0, s_gain_r / 256.0, s_gain_b / 256.0);
 }
 
-/* ---------- 1 枚ごとの仕事（タスク） ---------- */
+/* ---------- 1 フレームごとの処理（タスク） ---------- */
 
 static void frame_task(void *arg)
 {
@@ -389,14 +389,14 @@ static void frame_task(void *arg)
         uint8_t *buf = s_csi_end_buf;
         switch (s_mode) {
         case MODE_COPY: {
-            // カメラ専用のバッファを渡すと、ドライバが CPU でフレームバッファへ写す
+            // カメラ専用のバッファを渡すと、ドライバが CPU でフレームバッファへコピーする
             int64_t t1 = esp_timer_get_time();
             esp_lcd_panel_draw_bitmap(s_panel, 0, 0, W, H, buf);
             stat_add(&s_work, (int32_t)(esp_timer_get_time() - t1));
             break;
         }
         case MODE_FLIP: {
-            // フレームバッファそのものを渡すと、写さずに、次の 1 画面からその枚を出す
+            // フレームバッファそのものを渡すと、コピーせずに、次の 1 画面からそのバッファを表示する
             int64_t t1 = esp_timer_get_time();
             esp_lcd_panel_draw_bitmap(s_panel, 0, 0, W, H, buf);
             stat_add(&s_work, (int32_t)(esp_timer_get_time() - t1));
@@ -409,7 +409,7 @@ static void frame_task(void *arg)
             if (buf != s_cam_buf) {
                 break;
             }
-            // DMA が書いたメモリを CPU で読む前に、キャッシュに残っている古い中身を捨てる
+            // DMA が書き込んだメモリを CPU から読む前に、キャッシュに残っている古い内容を破棄する
             int64_t t1 = esp_timer_get_time();
             esp_cache_msync(buf, FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
             int64_t t2 = esp_timer_get_time();
@@ -448,7 +448,7 @@ static void frame_task(void *arg)
     }
 }
 
-/* ---------- 画像を 16 進で PC に送る ---------- */
+/* ---------- 画像を 16 進数のテキストで PC に送る ---------- */
 
 static void usj_out(const char *s, size_t len)
 {
@@ -510,7 +510,7 @@ static void stats_reset(void)
 static void set_mode(pipe_mode_t m)
 {
     s_mode = m;
-    vTaskDelay(pdMS_TO_TICKS(300));  // 次のフレームから効くので、少し待つ
+    vTaskDelay(pdMS_TO_TICKS(300));  // 次のフレームから反映されるので、少し待つ
     stats_reset();
 }
 
@@ -532,7 +532,7 @@ static void print_bands(const char *label, const rec_t *r)
     printf("\n");
 }
 
-// フレームバッファ 1 を、黒の中に白い帯（row0 以上、row1 未満の行）にする。フレームバッファ 0 を出している間に呼ぶ
+// フレームバッファ 1 を、黒の中に白い帯（row0 以上、row1 未満の行）がある画像にする。フレームバッファ 0 を表示している間に呼ぶ
 static void fill_stripe(int row0, int row1)
 {
     memset(s_fb[1], 0x00, FB_SIZE);
@@ -540,7 +540,7 @@ static void fill_stripe(int row0, int row1)
     ESP_ERROR_CHECK(esp_cache_msync(s_fb[1], FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_C2M));
 }
 
-// 40 行の白い帯を上から順に出し、カメラの絵の明るさがいちばん変わる帯の、最初の行を返す
+// 40 行の白い帯を上から順に表示し、カメラの画像の明るさがもっとも大きく変化する帯の、先頭の行を返す
 static int find_stripe(void)
 {
     rec_t dark, bright;
@@ -571,8 +571,8 @@ static int find_stripe(void)
     return best_row;
 }
 
-// 露光とゲインを入れ、黒と白い帯を出したときの帯ごとの明るさを出す。
-// 白い帯を出したときに増えた「飽和に近い画素」の数を返す（部屋の明かりなど、黒のときから明るい所は数えない）
+// 露光時間とゲインを設定し、黒と白い帯を表示したときの帯ごとの明るさを出力する。
+// 白い帯を表示したときに増えた「飽和に近い画素」の数を返す（部屋の照明など、黒のときから明るい部分は数えない）
 static unsigned probe(esp_cam_sensor_device_t *cam, uint32_t ex, uint32_t gi)
 {
     ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_EXPOSURE_VAL, &ex, sizeof(ex)));
@@ -592,7 +592,7 @@ static unsigned probe(esp_cam_sensor_device_t *cam, uint32_t ex, uint32_t gi)
     return bright.nsat > dark.nsat ? (unsigned)(bright.nsat - dark.nsat) : 0;
 }
 
-// カメラの絵の、行ごとの緑の平均（0〜63）の 16 倍を出す（白い帯が、絵のどの行に写っているかを見る）
+// カメラの画像の、行ごとの緑の平均（0〜63）の 16 倍を出力する（白い帯が画像のどの行に写っているかを確認する）
 static void print_rows(const char *label)
 {
     ESP_ERROR_CHECK(esp_cache_msync(s_cam_buf, FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
@@ -622,7 +622,7 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
     ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_EXPOSURE_VAL, &ex, sizeof(ex)));
     ESP_ERROR_CHECK(esp_cam_sensor_set_para_value(cam, ESP_CAM_SENSOR_GAIN, &g0, sizeof(g0)));
 
-    // 白い帯の場所を決める
+    // 白い帯の位置を決める
     int row0 = LOOP_ROW0, row1 = LOOP_ROW1;
     if (row0 < 0) {
         row0 = find_stripe();
@@ -631,8 +631,8 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
     fill_stripe(row0, row1);
     printf(" white rows %d..%d\n", row0, row1 - 1);
 
-    // 白い帯が飽和しない露光とゲインを選ぶ。
-    // まずゲインを最小にして、飽和しなくなるまで露光を半分にする。次に、飽和しない範囲でゲインを上げる
+    // 白い帯が飽和しない露光時間とゲインを選ぶ。
+    // まずゲインを最小にして、飽和しなくなるまで露光時間を半分にする。次に、飽和しない範囲でゲインを上げる
     int gi_use = LOOP_GAIN;
     if (gi_use < 0) {
         while (probe(cam, ex, 0) > 30 && ex > 8) {
@@ -654,7 +654,7 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
     stat_print("msync", &s_msync, false);
     stat_print("bands", &s_band, false);
 
-    // 黒のときと、白い帯のときの、行ごとの明るさ
+    // 黒のときと白い帯のときの、行ごとの明るさ
     print_rows("black");
     show(1);
     vTaskDelay(pdMS_TO_TICKS(300));
@@ -662,7 +662,7 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
     show(0);
     vTaskDelay(pdMS_TO_TICKS(300));
 
-    // 黒と白い帯を切り替え、切り替えた 1 画面の始まり（t0）の前後のフレームを出す
+    // 黒と白い帯を切り替え、切り替えた 1 画面の開始（t0）の前後のフレームを出力する
     printf(" trials exposure=%" PRIu32 " lines gain_index=%d\n", ex, gi_use);
     static rec_t snap[REC_N];
     for (int trial = 0; trial < LOOP_TRIALS; trial++) {
@@ -698,7 +698,7 @@ static void measure_loop(esp_cam_sensor_device_t *cam)
 
 static void run(void *arg)
 {
-    // J19（USB Serial/JTAG）は、PC がポートを開き直すまでの出力が捨てられるので待つ
+    // J19（USB Serial/JTAG）は、PC がポートを開き直すまでの出力が破棄されるので待つ
     vTaskDelay(pdMS_TO_TICKS(4000));
     usj_driver_start();
 
@@ -733,7 +733,7 @@ static void run(void *arg)
     printf("pipeline started, free psram %u bytes\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     vTaskDelay(pdMS_TO_TICKS(1000));
 
-    // A. じかに書く
+    // A. 直接書き込み
     printf("[A] direct\n");
     set_mode(MODE_DIRECT);
     for (int i = 0; i < 5; i++) {
@@ -741,7 +741,7 @@ static void run(void *arg)
         vTaskDelay(pdMS_TO_TICKS(300));
     }
 #if DUMP_FRAME
-    // 絵を止めて、フレームバッファの 1 枚を PC に送る
+    // 映像を止めて、フレームバッファの 1 枚を PC に送る
     s_hold = true;
     vTaskDelay(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(esp_cache_msync(s_fb[0], FB_SIZE, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
@@ -749,7 +749,7 @@ static void run(void *arg)
     s_hold = false;
     vTaskDelay(pdMS_TO_TICKS(300));
 #endif
-    s_phase_n = 0;  // カメラの書き終わりが、DSI の 1 画面の始まりから何 µs 後か
+    s_phase_n = 0;  // カメラの書き込み完了が、DSI の 1 画面の開始から何 µs 後か
     vTaskDelay(pdMS_TO_TICKS(PHASE_N * 34));
     printf("  phase:");
     for (uint32_t i = 0; i < s_phase_n; i += 4) {
@@ -761,7 +761,7 @@ static void run(void *arg)
     stat_print("csi", &s_csi_span, true);
     stat_print("dsi", &s_dsi_span, true);
 
-    // B. CPU で写す
+    // B. CPU コピー
     printf("[B] copy\n");
     set_mode(MODE_COPY);
     vTaskDelay(pdMS_TO_TICKS(10000));
@@ -769,7 +769,7 @@ static void run(void *arg)
     stat_print("dsi", &s_dsi_span, true);
     stat_print("copy", &s_work, false);
 
-    // C. 2 枚を切り替える
+    // C. ダブルバッファ（2 枚を切り替える）
     printf("[C] flip\n");
     set_mode(MODE_FLIP);
     vTaskDelay(pdMS_TO_TICKS(10000));
@@ -778,7 +778,7 @@ static void run(void *arg)
     stat_print("flip call", &s_work, false);
     stat_print("flip wait", &s_flip_wait, false);
 
-    // D. 液晶 → カメラ の時間
+    // D. 液晶 → カメラの時間
     measure_loop(cam);
     printf("csi frames=%" PRIu32 " errors=%" PRIu32 " (bits 0x%" PRIx32 ")\n", s_csi_frames, s_csi_errors, s_csi_err_bits);
 
