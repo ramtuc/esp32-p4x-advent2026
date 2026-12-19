@@ -316,7 +316,7 @@ void app_main(void)
     gpio_set_level(PIN_LCD_BL, 1);
     printf("pipeline started\n");
 
-    // ここから先、CPU は映像データを運ばない。1 秒ごとにホワイトバランスを調整し、5 秒ごとに周期を表示するだけ
+    // ここから先、CPU は映像データを転送しない。1 秒ごとにホワイトバランスを調整し、5 秒ごとに周期を表示するだけ
     for (int sec = 1;; sec++) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         white_balance_update();
